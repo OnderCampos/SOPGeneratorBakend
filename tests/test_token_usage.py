@@ -114,7 +114,40 @@ def test_openapi_exposes_only_generate_endpoint() -> None:
     client = TestClient(create_app())
     response = client.get("/openapi.json")
     assert response.status_code == 200
-    assert list(response.json()["paths"].keys()) == ["/api/v1/sops/generate"]
+    assert set(response.json()["paths"].keys()) == {
+        "/api/v1/sops/analyze",
+        "/api/v1/sops/document",
+        "/api/v1/sops/generate",
+    }
+
+
+def test_analyze_endpoint_returns_analysis_and_usage(monkeypatch) -> None:
+    async def fake_parse(self, upload, description, *, is_transcript=False):
+        return ParsedInput(user_description=description or "demo")
+
+    async def fake_analyze(parsed_input, settings):
+        return _sample_analysis(), TokenUsage(
+            input_tokens=12,
+            output_tokens=6,
+            total_tokens=18,
+            call_count=1,
+        )
+
+    monkeypatch.setattr(DocumentParser, "parse", fake_parse)
+    monkeypatch.setattr("app.api.routes.sop._analyze_parsed_input", fake_analyze)
+
+    client = TestClient(create_app())
+    client.app.dependency_overrides[get_settings] = _override_settings
+    response = client.post("/api/v1/sops/analyze", data={"description": "demo"})
+
+    assert response.status_code == 200
+    assert response.json()["analysis"]["incident_summary"] == "Resumen"
+    assert response.json()["token_usage"] == {
+        "input_tokens": 12,
+        "output_tokens": 6,
+        "total_tokens": 18,
+        "call_count": 1,
+    }
 
 
 def test_generate_endpoint_json_response_combines_analysis_and_document_usage(
@@ -166,6 +199,45 @@ def test_generate_endpoint_json_response_combines_analysis_and_document_usage(
     assert response.json()["token_usage"]["call_count"] == 2
 
 
+def test_document_endpoint_json_response_returns_document_usage_only(
+    monkeypatch,
+) -> None:
+    def fake_generate_from_analysis(self, analysis):
+        self.last_token_usage = TokenUsage(
+            input_tokens=20,
+            output_tokens=8,
+            total_tokens=28,
+            call_count=1,
+        )
+        return _sample_sop()
+
+    def fake_build(self, sop, images):
+        return b"doc-bytes"
+
+    monkeypatch.setattr(
+        SopSwarmOrchestrator,
+        "generate_from_analysis",
+        fake_generate_from_analysis,
+    )
+    monkeypatch.setattr(DocxBuilder, "build", fake_build)
+
+    client = TestClient(create_app())
+    client.app.dependency_overrides[get_settings] = _override_settings
+    response = client.post(
+        "/api/v1/sops/document?response_format=json",
+        json=_sample_analysis().model_dump(),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["token_usage"] == {
+        "input_tokens": 20,
+        "output_tokens": 8,
+        "total_tokens": 28,
+        "call_count": 1,
+    }
+    assert response.json()["analysis"]["incident_summary"] == "Resumen"
+
+
 def test_generate_endpoint_passes_is_transcript_flag_to_parser(monkeypatch) -> None:
     captured: dict[str, bool] = {}
 
@@ -203,11 +275,11 @@ def test_generate_endpoint_passes_is_transcript_flag_to_parser(monkeypatch) -> N
     assert captured["is_transcript"] is True
 
 
-def test_analyze_and_document_endpoints_are_not_available() -> None:
+def test_analyze_and_document_endpoints_are_available() -> None:
     client = TestClient(create_app())
 
-    assert client.post("/api/v1/sops/analyze").status_code == 404
-    assert client.post("/api/v1/sops/document").status_code == 404
+    assert client.post("/api/v1/sops/analyze").status_code != 404
+    assert client.post("/api/v1/sops/document").status_code != 404
 
 
 def test_analyze_falls_back_when_chunk_consolidation_fails(monkeypatch) -> None:

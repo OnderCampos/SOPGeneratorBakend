@@ -16,7 +16,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="SOP Generator Standalone API",
-        version="1.0.8",
+        version="1.1",
         description="Standalone FastAPI service that generates SAP operational SOP documents from files or descriptions.",
     )
 

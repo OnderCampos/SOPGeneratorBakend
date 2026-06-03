@@ -10,7 +10,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import StreamingResponse
 
 from app.core.config import Settings, get_settings
-from app.schemas.sop import GeneratedDocumentResponse, InputImage, ParsedInput, SopAnalysis
+from app.schemas.sop import (
+    AnalyzeSopResponse,
+    GeneratedDocumentResponse,
+    InputImage,
+    ParsedInput,
+    SopAnalysis,
+)
 from app.services.docx_builder import DocumentBuildError, DocxBuilder
 from app.services.document_parser import DocumentParser
 from app.services.token_usage import TokenUsage
@@ -40,6 +46,37 @@ async def generate_sop(
         settings,
         parsed_input.images,
         analysis_usage,
+        response_format=response_format,
+    )
+
+
+@router.post("/analyze", response_model=AnalyzeSopResponse)
+async def analyze_sop(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    description: str | None = Form(default=None),
+    is_transcript: bool = Form(default=False),
+    settings: Settings = Depends(get_settings),
+):
+    parser = DocumentParser(settings)
+    parsed_input = await parser.parse(file, description, is_transcript=is_transcript)
+    analysis, usage = await _analyze_parsed_input(parsed_input, settings)
+    request.state.token_usage = usage
+    return AnalyzeSopResponse(analysis=analysis, token_usage=usage.to_payload())
+
+
+@router.post("/document")
+async def generate_sop_document(
+    request: Request,
+    analysis: SopAnalysis,
+    response_format: Literal["file", "json"] = Query(default="file"),
+    settings: Settings = Depends(get_settings),
+):
+    return await _build_document_response(
+        request,
+        analysis,
+        settings,
+        [],
         response_format=response_format,
     )
 

@@ -6,17 +6,59 @@ Standalone FastAPI service that keeps the current SOP generation behavior withou
 
 - This project is a separate backend under `APIStandalone/`.
 - Azure Functions hosting was removed.
-- The only API endpoint is `POST /api/v1/sops/generate`.
-- The `generate` endpoint keeps the merged flow:
-  1. parse the uploaded file and/or description
-  2. split extracted text into large chunks
-  3. analyze each chunk independently
-  4. consolidate chunk analyses into a fact ledger and final incident analysis
-  5. generate the SOP content
-  6. build the `.docx`
-  7. return the same document response as the previous document-generation flow
+- The API now supports split-stage generation:
+  1. `POST /api/v1/sops/analyze`
+  2. `POST /api/v1/sops/document`
+- `POST /api/v1/sops/generate` remains available as a compatibility endpoint that runs both stages in one request.
 
 ## Endpoint
+
+### `POST /api/v1/sops/analyze`
+
+Accepts `multipart/form-data` with:
+
+- `file`: optional `.pdf`, `.docx`, or `.doc`
+- `description`: optional text
+
+At least one of `file` or `description` is required.
+
+Returns JSON with:
+
+- `analysis`
+- `token_usage`
+
+This endpoint performs the chunked analysis flow:
+
+1. parse the uploaded file and/or description
+2. split extracted text into chunks
+3. analyze each chunk independently with the analysis agents
+4. consolidate chunk analyses into the final `SopAnalysis`
+
+### `POST /api/v1/sops/document`
+
+Accepts a JSON body matching the `analysis` payload returned by `/api/v1/sops/analyze`.
+
+Default response:
+
+- streamed `.docx` file
+
+Optional query:
+
+- `response_format=json`
+
+JSON response fields:
+
+- `filename`
+- `media_type`
+- `content_base64`
+- `token_usage`
+- `analysis`
+
+This endpoint uses the precomputed analysis to:
+
+1. generate the SOP content
+2. build the `.docx`
+3. return the document
 
 ### `POST /api/v1/sops/generate`
 
@@ -49,6 +91,13 @@ Token usage headers are preserved:
 - `X-AI-Output-Tokens`
 - `X-AI-Total-Tokens`
 - `X-AI-Call-Count`
+
+This endpoint remains the compatibility wrapper that executes:
+
+1. parse input
+2. analyze input
+3. generate SOP content
+4. build the `.docx`
 
 ## Run Locally
 
@@ -99,10 +148,10 @@ uvicorn app.main:app --reload
 
 ## Notes
 
-- `SOP_ANALYSIS_TIMEOUT_SECONDS` controls the analysis stage.
+- `SOP_ANALYSIS_TIMEOUT_SECONDS` controls `/analyze` and the analysis stage of `/generate`.
 - `ANALYSIS_CHUNK_MAX_CHARS` controls the target size of each analysis chunk.
 - `ANALYSIS_CHUNK_OVERLAP_CHARS` controls how much trailing context is repeated into the next chunk.
-- `SOP_DOCUMENT_TIMEOUT_SECONDS` controls the SOP-writing and document-build stage.
+- `SOP_DOCUMENT_TIMEOUT_SECONDS` controls `/document` and the SOP-writing stage of `/generate`.
 - `SOP_GENERATION_TIMEOUT_SECONDS=0` disables the app-level analysis and document timeouts unless a stage-specific timeout overrides them.
 - `SOP_ANALYSIS_TIMEOUT_SECONDS=0` disables only the analysis-stage timeout.
 - `SOP_DOCUMENT_TIMEOUT_SECONDS=0` disables only the document-generation timeout.
@@ -111,3 +160,4 @@ uvicorn app.main:app --reload
 - If the stage-specific timeout variables are not set, the app falls back to `SOP_GENERATION_TIMEOUT_SECONDS`.
 - Legacy `.doc` parsing is disabled by default and still depends on LibreOffice `soffice`.
 - Removing these app-level timeouts does not bypass limits imposed by the browser, reverse proxy, container ingress, or hosting platform.
+- The recommended browser flow is `/analyze` first, then `/document`, instead of holding the entire pipeline open in one HTTP request.
