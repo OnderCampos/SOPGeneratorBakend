@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+import unicodedata
+from typing import Awaitable, Literal, TypeVar
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import StreamingResponse
+
+from app.core.config import Settings, get_settings
+from app.schemas.sop import GeneratedDocumentResponse, InputImage, ParsedInput, SopAnalysis
+from app.services.docx_builder import DocumentBuildError, DocxBuilder
+from app.services.document_parser import DocumentParser
+from app.services.token_usage import TokenUsage
+from app.swarm.sop_flow import SopGenerationError, SopSwarmOrchestrator
+
+router = APIRouter(prefix="/api/v1/sops", tags=["sops"])
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+@router.post("/generate")
+async def generate_sop(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    description: str | None = Form(default=None),
+    is_transcript: bool = Form(default=False),
+    response_format: Literal["file", "json"] = Query(default="file"),
+    settings: Settings = Depends(get_settings),
+):
+    parser = DocumentParser(settings)
+    parsed_input = await parser.parse(file, description, is_transcript=is_transcript)
+
+    analysis, analysis_usage = await _analyze_parsed_input(parsed_input, settings)
+    return await _build_document_response(
+        request,
+        analysis,
+        settings,
+        parsed_input.images,
+        analysis_usage,
+        response_format=response_format,
+    )
+
+
+async def _analyze_parsed_input(
+    parsed_input: ParsedInput,
+    settings: Settings,
+) -> tuple[SopAnalysis, TokenUsage]:
+    orchestrator = SopSwarmOrchestrator(settings)
+    try:
+        analysis = await _await_with_optional_timeout(
+            asyncio.to_thread(orchestrator.analyze, parsed_input),
+            settings.sop_analysis_timeout_seconds,
+        )
+        return analysis, orchestrator.last_token_usage
+    except asyncio.TimeoutError as exc:
+        logger.warning(
+            "SOP analysis timed out after %s seconds",
+            settings.sop_analysis_timeout_seconds,
+        )
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                "The SOP analysis request timed out after "
+                f"{settings.sop_analysis_timeout_seconds} seconds."
+            ),
+        ) from exc
+    except SopGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+async def _build_document_response(
+    request: Request,
+    analysis: SopAnalysis,
+    settings: Settings,
+    images: list[InputImage],
+    prior_usage: TokenUsage | None = None,
+    response_format: Literal["file", "json"] = "file",
+):
+    orchestrator = SopSwarmOrchestrator(settings)
+    try:
+        sop = await _await_with_optional_timeout(
+            asyncio.to_thread(orchestrator.generate_from_analysis, analysis),
+            settings.sop_document_timeout_seconds,
+        )
+    except asyncio.TimeoutError as exc:
+        logger.warning(
+            "SOP generation timed out after %s seconds",
+            settings.sop_document_timeout_seconds,
+        )
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                "The SOP generation request timed out after "
+                f"{settings.sop_document_timeout_seconds} seconds."
+            ),
+        ) from exc
+    except SopGenerationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    request.state.token_usage = (prior_usage or TokenUsage()).merge(
+        orchestrator.last_token_usage
+    )
+
+    builder = DocxBuilder(template_path=settings.template_path)
+    try:
+        payload = await asyncio.to_thread(builder.build, sop, images)
+    except DocumentBuildError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    filename = _slugify_filename(sop.title) or "generated-sop"
+    media_type = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+
+    if response_format == "json":
+        return GeneratedDocumentResponse(
+            filename=f"{filename}.docx",
+            media_type=media_type,
+            content_base64=base64.b64encode(payload).decode("ascii"),
+            token_usage=request.state.token_usage.to_payload(),
+            analysis=analysis,
+        )
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}.docx"',
+    }
+    return StreamingResponse(
+        iter([payload]),
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+async def _await_with_optional_timeout(
+    awaitable: Awaitable[T],
+    timeout_seconds: int | None,
+) -> T:
+    if timeout_seconds is None:
+        return await awaitable
+    return await asyncio.wait_for(awaitable, timeout=timeout_seconds)
+
+
+def _slugify_filename(value: str) -> str:
+    normalized = unicodedata.normalize("NFKD", value)
+    ascii_value = normalized.encode("ascii", "ignore").decode("ascii")
+    cleaned = "".join(
+        ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in ascii_value
+    )
+    collapsed = "-".join(part for part in cleaned.split("-") if part)
+    return collapsed.lower()
