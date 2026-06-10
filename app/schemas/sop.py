@@ -44,6 +44,46 @@ class TokenUsagePayload(BaseModel):
     call_count: int = 0
 
 
+class ParseSopResponse(BaseModel):
+    parsed_input: "ParsedInput"
+    chunks: list["TextChunk"]
+
+
+class AnalyzeChunkRequest(BaseModel):
+    parsed_input: "ParsedInput"
+    chunk: "TextChunk"
+    previous_analysis: "ChunkAnalysis | None" = None
+
+
+class AnalyzeChunkResponse(BaseModel):
+    analysis: "ChunkAnalysis"
+    token_usage: TokenUsagePayload
+
+
+class ConsolidateRequest(BaseModel):
+    parsed_input: "ParsedInput"
+    chunks: list["TextChunk"]
+    chunk_analyses: list["ChunkAnalysis"]
+
+
+class ConsolidateResponse(BaseModel):
+    analysis: "SopAnalysis"
+    ledger: "FactLedger"
+    token_usage: TokenUsagePayload
+
+
+class TaskSubmissionResponse(BaseModel):
+    task_id: str
+    status: Literal["processing", "completed", "error"]
+
+
+class TaskStatusResponse(BaseModel):
+    task_id: str
+    status: Literal["processing", "completed", "error"]
+    result: ConsolidateResponse | None = None
+    detail: str | None = None
+
+
 class AnalyzeSopResponse(BaseModel):
     analysis: SopAnalysis
     token_usage: TokenUsagePayload
@@ -90,7 +130,7 @@ class GeneratedDocumentResponse(BaseModel):
 class InputImage(BaseModel):
     filename: str
     content_type: str = "image/png"
-    data: bytes
+    data: str
     width: int = 0
     height: int = 0
     sha256: str = ""

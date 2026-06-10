@@ -304,11 +304,13 @@ class DocumentParser:
         content_type: str,
         data: bytes,
     ) -> InputImage:
+        import base64
         width, height = self._read_image_dimensions(data)
+        b64_data = base64.b64encode(data).decode("ascii")
         return InputImage(
             filename=filename,
             content_type=content_type,
-            data=data,
+            data=b64_data,
             width=width,
             height=height,
             sha256=hashlib.sha256(data).hexdigest(),

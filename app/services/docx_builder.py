@@ -650,6 +650,7 @@ class DocxBuilder:
             )
 
     def _insert_images(self, document: DocumentObject, images: list[InputImage]) -> None:
+        import base64
         for image in images:
             caption = document.add_paragraph()
             caption.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -660,7 +661,8 @@ class DocxBuilder:
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             try:
                 run = paragraph.add_run()
-                run.add_picture(BytesIO(image.data), width=Inches(5.8))
+                img_bytes = base64.b64decode(image.data)
+                run.add_picture(BytesIO(img_bytes), width=Inches(5.8))
             except Exception as exc:
                 logger.warning("Skipping unsupported image %s", image.filename, exc_info=exc)
                 fallback = paragraph.add_run(f"[Skipped image: {image.filename}]")

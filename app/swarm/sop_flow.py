@@ -767,12 +767,12 @@ class SopSwarmOrchestrator:
         chunk_analyses: list[ChunkAnalysis] = []
 
         for chunk in chunks:
-            chunk_analysis, usage = self._analyze_chunk(parsed_input, chunk)
+            chunk_analysis, usage = self.analyze_chunk(parsed_input, chunk)
             chunk_analyses.append(chunk_analysis)
             total_usage = total_usage.merge(usage)
 
         try:
-            analysis, ledger, usage = self._consolidate_chunk_analyses(
+            analysis, ledger, usage = self.consolidate_chunk_analyses(
                 parsed_input,
                 chunks,
                 chunk_analyses,
@@ -792,10 +792,11 @@ class SopSwarmOrchestrator:
         self.last_fact_ledger = ledger
         return analysis
 
-    def _analyze_chunk(
+    def analyze_chunk(
         self,
         parsed_input: ParsedInput,
         chunk: TextChunk,
+        previous_chunk_analysis: ChunkAnalysis | None = None,
     ) -> tuple[ChunkAnalysis, TokenUsage]:
         chunk_agent: Agent
         completion_agent: Agent
@@ -846,10 +847,14 @@ class SopSwarmOrchestrator:
                 messages=[
                     {
                         "role": "user",
-                        "content": self._build_chunk_analysis_user_message(parsed_input, chunk),
+                        "content": self._build_chunk_analysis_user_message(
+                            parsed_input, chunk, previous_chunk_analysis
+                        ),
                     }
                 ],
-                context_variables=self._build_chunk_analysis_context(parsed_input, chunk),
+                context_variables=self._build_chunk_analysis_context(
+                    parsed_input, chunk, previous_chunk_analysis
+                ),
                 max_turns=4,
                 debug=self.settings.debug_swarm,
             )
@@ -868,7 +873,7 @@ class SopSwarmOrchestrator:
             logger.exception("Chunk analysis payload failed validation", exc_info=exc)
             raise SopGenerationError("The generated chunk analysis payload was invalid.") from exc
 
-    def _consolidate_chunk_analyses(
+    def consolidate_chunk_analyses(
         self,
         parsed_input: ParsedInput,
         chunks: list[TextChunk],
@@ -1339,6 +1344,7 @@ class SopSwarmOrchestrator:
         self,
         parsed_input: ParsedInput,
         chunk: TextChunk,
+        previous_chunk_analysis: ChunkAnalysis | None = None,
     ) -> dict[str, str]:
         warnings = "\n".join(f"- {warning}" for warning in parsed_input.warnings) or "None"
         return {
@@ -1356,11 +1362,21 @@ class SopSwarmOrchestrator:
         self,
         parsed_input: ParsedInput,
         chunk: TextChunk,
+        previous_chunk_analysis: ChunkAnalysis | None = None,
     ) -> str:
+        previous_context = ""
+        if previous_chunk_analysis:
+            previous_context = (
+                f"\n\n--- PREVIOUS CHUNK CONTEXT ---\n"
+                f"Summary of previous chunk: {previous_chunk_analysis.summary}\n"
+                f"Use this to maintain the thread and continuity, but focus on extracting facts from the CURRENT chunk.\n"
+                f"------------------------------"
+            )
+
         return dedent(
             f"""
             Analyze only this source chunk and return a structured chunk analysis that can be
-            consolidated later into a single incident analysis.
+            consolidated later into a single incident analysis.{previous_context}
 
             Source name:
             {parsed_input.filename or 'N/A'}
