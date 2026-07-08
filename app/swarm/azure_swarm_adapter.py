@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import json
+import logging
+import random
 import time
 from types import SimpleNamespace
 from typing import Any
 
+import openai
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import AzureChatOpenAI
 
 from app.services.llmops_logging import LLMOpsLogger
+
+logger = logging.getLogger(__name__)
 
 
 class SwarmToolFunction:
@@ -106,16 +111,51 @@ class _AzureSwarmCompletions:
             runnable = self.chat_model.bind_tools(tools, **bind_kwargs)
 
         langchain_messages = self._to_langchain_messages(messages)
-        try:
-            response = runnable.invoke(langchain_messages)
-        except Exception as exc:
-            self._log_failure(
-                model=model,
-                messages=messages,
-                error=exc,
-                latency_ms=self._elapsed_ms(started_at),
-            )
-            raise
+        
+        max_retries = 7
+        initial_backoff = 3.0
+        backoff_factor = 2.0
+        max_backoff = 45.0
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = runnable.invoke(langchain_messages)
+                break
+            except (
+                openai.RateLimitError,
+                openai.APITimeoutError,
+                openai.APIConnectionError,
+                openai.InternalServerError,
+            ) as exc:
+                if attempt == max_retries:
+                    self._log_failure(
+                        model=model,
+                        messages=messages,
+                        error=exc,
+                        latency_ms=self._elapsed_ms(started_at),
+                    )
+                    raise
+                
+                sleep_time = min(initial_backoff * (backoff_factor ** attempt), max_backoff)
+                sleep_time = sleep_time * random.uniform(0.5, 1.5)
+                
+                logger.warning(
+                    "Azure OpenAI request failed with transient error: %s. "
+                    "Attempt %d/%d. Retrying in %.2f seconds...",
+                    exc,
+                    attempt + 1,
+                    max_retries + 1,
+                    sleep_time,
+                )
+                time.sleep(sleep_time)
+            except Exception as exc:
+                self._log_failure(
+                    model=model,
+                    messages=messages,
+                    error=exc,
+                    latency_ms=self._elapsed_ms(started_at),
+                )
+                raise
 
         swarm_message = self._to_swarm_message(response)
         self._log_completion(

@@ -300,12 +300,12 @@ class LLMOpsLogger:
                 exc.code,
                 exc.reason,
                 response_body,
-                exc_info=True,
+                exc_info=False,
             )
         except Exception as exc:
             logger.warning(
                 "LLMOps logging request failed: endpoint=%s error=%s",
                 self.endpoint,
                 exc,
-                exc_info=True,
+                exc_info=False,
             )

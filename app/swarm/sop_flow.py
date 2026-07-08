@@ -915,6 +915,104 @@ class SopSwarmOrchestrator:
         chunks: list[TextChunk],
         chunk_analyses: list[ChunkAnalysis],
     ) -> tuple[SopAnalysis, FactLedger, TokenUsage]:
+        if not chunk_analyses:
+            raise SopGenerationError("No chunk analyses to consolidate.")
+
+        import time
+
+        # 1. Ventana de enfriamiento inicial
+        logger.info("Esperando cooldown de 3 segundos antes de iniciar la consolidación para liberar Rate Limits...")
+        time.sleep(3.0)
+
+        # Si son 2 o menos, consolidación directa en un solo paso
+        if len(chunk_analyses) <= 2:
+            return self._consolidate_chunk_analyses_single_step(
+                parsed_input,
+                chunks,
+                chunk_analyses,
+            )
+
+        # 2. Consolidación Jerárquica (reducción por parejas)
+        logger.info(
+            "Iniciando consolidación jerárquica de %d análisis de chunks...",
+            len(chunk_analyses),
+        )
+        current_list = list(chunk_analyses)
+        total_usage = TokenUsage()
+        last_analysis: SopAnalysis | None = None
+        last_ledger: FactLedger | None = None
+        step = 1
+
+        while len(current_list) > 1:
+            next_level_list = []
+            for i in range(0, len(current_list), 2):
+                pair = current_list[i : i + 2]
+                if len(pair) == 1:
+                    next_level_list.append(pair[0])
+                else:
+                    logger.info(
+                        "Consolidando pareja (Paso %d): %s y %s",
+                        step,
+                        pair[0].chunk_id,
+                        pair[1].chunk_id,
+                    )
+                    # Separación temporal entre peticiones
+                    time.sleep(1.5)
+                    
+                    last_analysis, last_ledger, usage = self._consolidate_chunk_analyses_single_step(
+                        parsed_input,
+                        chunks,
+                        pair,
+                    )
+                    total_usage = total_usage.merge(usage)
+                    
+                    merged_id = f"merged-{pair[0].chunk_id}-{pair[1].chunk_id}"
+                    merged_chunk_analysis = self._fact_ledger_to_chunk_analysis(
+                        last_ledger,
+                        merged_id,
+                    )
+                    next_level_list.append(merged_chunk_analysis)
+            current_list = next_level_list
+            step += 1
+
+        if last_analysis is None or last_ledger is None:
+            raise SopGenerationError("No se pudo obtener el análisis consolidado durante la reducción jerárquica.")
+
+        return last_analysis, last_ledger, total_usage
+
+    def _fact_ledger_to_chunk_analysis(self, ledger: FactLedger, chunk_id: str) -> ChunkAnalysis:
+        facts = []
+        for fact in ledger.facts:
+            facts.append(
+                ChunkFact(
+                    category=fact.category,
+                    statement=fact.statement,
+                    confidence=fact.confidence,
+                    importance=fact.importance,
+                    systems=fact.systems,
+                    tags=fact.tags,
+                    evidence_snippets=[ev.excerpt for ev in fact.evidence if ev.excerpt.strip()],
+                    notes=fact.notes,
+                )
+            )
+        
+        missing_info = [gap.question for gap in ledger.missing_information if gap.question.strip()]
+        
+        return ChunkAnalysis(
+            chunk_id=chunk_id,
+            source_span="Consolidated chunk data",
+            summary=ledger.global_summary,
+            facts=facts,
+            missing_information=missing_info,
+            confidence_note="Consolidated from sub-chunks",
+        )
+
+    def _consolidate_chunk_analyses_single_step(
+        self,
+        parsed_input: ParsedInput,
+        chunks: list[TextChunk],
+        chunk_analyses: list[ChunkAnalysis],
+    ) -> tuple[SopAnalysis, FactLedger, TokenUsage]:
         consolidator_agent: Agent
         completion_agent: Agent
 
