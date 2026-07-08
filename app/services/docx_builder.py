@@ -587,6 +587,8 @@ class DocxBuilder:
             self._add_labeled_paragraph(
                 document, "Resultado esperado:", step.expected_result
             )
+            self._add_labeled_paragraph(document, "Excepciones:", step.exceptions)
+            self._add_labeled_paragraph(document, "Decisiones (Condicionales):", step.decisions)
 
     def _populate_template(
         self,
@@ -647,6 +649,12 @@ class DocxBuilder:
             )
             cursor = self._insert_formatted_paragraph_after(
                 cursor, f"Resultado esperado: {step.expected_result}"
+            )
+            cursor = self._insert_formatted_paragraph_after(
+                cursor, f"Excepciones: {step.exceptions}"
+            )
+            cursor = self._insert_formatted_paragraph_after(
+                cursor, f"Decisiones (Condicionales): {step.decisions}"
             )
 
     def _insert_images(self, document: DocumentObject, images: list[InputImage]) -> None:

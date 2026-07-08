@@ -50,9 +50,9 @@ SOP_BASE_PROMPT = dedent(
     - If evidence is incomplete, keep the SOP useful by stating the uncertainty clearly in `assumptions` or `observations`.
 
     Writing standards:
-    - Optimize for actionability, clarity, and operational precision.
+    - Optimize for actionability, clarity, and deep operational precision. DO NOT be academic. Reflect real-world execution.
     - Write for a support engineer who may be new to this specific incident.
-    - Prefer concrete instructions over generic guidance.
+    - Prefer concrete technical instructions (exact transactions, DB tables, API endpoints) over generic guidance.
     - Keep all prompt-facing reasoning and instructions in English, but write every output field value in Spanish.
     - Use neutral, professional Spanish suitable for an operational SOP in Latin America.
     - Use technical, concise language with no marketing phrasing and no meta commentary about prompts, tools, templates, or document generation.
@@ -92,10 +92,12 @@ SOP_BASE_PROMPT = dedent(
     - Preserve natural sentence flow and standard punctuation.
 
     Step quality bar:
-    - Every step must say what to do, where to do it, how to do it, how to validate it, and what result to expect.
-    - Include SAP system, module, transaction, or platform when known.
-    - Call out decision points, branching conditions, or escalation paths when relevant.
-    - Avoid filler, duplicate steps, and vague phrases such as "check the issue" or "fix the error."
+    - Every step must clearly say what to do, where to do it, how to do it, how to validate it, and what result to expect.
+    - Explicitly define critical validations before moving to the next step.
+    - Include specific SAP system, module, transaction, or platform when known.
+    - Detail exceptions (what to do if something fails during the step).
+    - Detail decisions (conditional branching logic: IF X happens, THEN do Y).
+    - Avoid filler, duplicate steps, and vague academic phrases such as "check the issue" or "fix the error."
     - Keep the SOP concise enough to be operationally usable: prefer 6 to 10 high-value steps unless the evidence clearly requires more.
     - Keep step titles at the macro-action level. Put sub-actions inside `instructions` instead of turning each sentence into a separate step.
     - Never create standalone steps whose content is only a label, a validation sentence, an expected-result sentence, or a continuation fragment.
@@ -108,9 +110,9 @@ SOP_OUTPUT_CONTRACT = dedent(
     Output contract:
     - Produce content that fits the `SopContent` schema exactly.
     - Required top-level fields: title, purpose, error_description, business_impact, dependencies, behavior, actions_and_steps, observations, definitive_solution, assumptions, source_summary.
-    - Each step object must contain exactly these fields: title, system_or_transaction, instructions, validations, expected_result.
+    - Each step object must contain exactly these fields: title, system_or_transaction, instructions, validations, expected_result, exceptions, decisions.
     - `actions_and_steps` must be a JSON array. Do not return it as prose, markdown, or a numbered list.
-    - Every item inside `actions_and_steps` must be a JSON object with exactly these keys: title, system_or_transaction, instructions, validations, expected_result.
+    - Every item inside `actions_and_steps` must be a JSON object with exactly these keys: title, system_or_transaction, instructions, validations, expected_result, exceptions, decisions.
     - `actions_and_steps` should normally contain 4 to 10 high-value macro steps. Do not split one logical procedure into dozens of micro-steps.
     - Every step field must be non-empty. If an exact transaction is unknown, use the best grounded platform or operational area instead of leaving the field blank.
     - Example:
@@ -120,7 +122,9 @@ SOP_OUTPUT_CONTRACT = dedent(
           "system_or_transaction": "SAP VA01",
           "instructions": "Ingresar a la transaccion, reproducir el escenario y capturar el mensaje exacto.",
           "validations": "Confirmar que el mensaje coincide con el incidente reportado.",
-          "expected_result": "El error queda identificado con contexto suficiente para continuar."
+          "expected_result": "El error queda identificado con contexto suficiente para continuar.",
+          "exceptions": "Si VA01 no responde, verificar conexion al servidor central.",
+          "decisions": "Si el error es de autorizacion, escalar al equipo de accesos."
         }
       ]
     """
@@ -152,7 +156,7 @@ STEP_REPAIR_OUTPUT_CONTRACT = dedent(
     Output contract:
     - Return only the repaired `actions_and_steps` payload.
     - `actions_and_steps` must be a JSON array of step objects.
-    - Each step object must contain exactly these keys: title, system_or_transaction, instructions, validations, expected_result.
+    - Each step object must contain exactly these keys: title, system_or_transaction, instructions, validations, expected_result, exceptions, decisions.
     - Keep the repaired list between 4 and 10 macro steps unless the evidence clearly requires fewer.
     - Every step field must be non-empty and written in Spanish.
     """
@@ -168,13 +172,17 @@ STEP_TEXT_PATTERN = re.compile(
     r"\s*\nSistema o transacci[oó]n:\s*(?P<system>.*?)"
     r"\s*\nInstrucciones:\s*(?P<instructions>.*?)"
     r"\s*\nValidaciones:\s*(?P<validations>.*?)"
-    r"\s*\nResultado esperado:\s*(?P<expected>.*?)(?=\n\s*(?:(?:\d+[.)]\s*)?T[íi]tulo del paso:|Paso\s+\d+\s*:)|\Z)",
+    r"\s*\nResultado esperado:\s*(?P<expected>.*?)"
+    r"(?:\s*\nExcepciones:\s*(?P<exceptions>.*?))?"
+    r"(?:\s*\nDecisiones(?: \([^)]+\))?:\s*(?P<decisions>.*?))?"
+    r"(?=\n\s*(?:(?:\d+[.)]\s*)?T[íi]tulo del paso:|Paso\s+\d+\s*:)|\Z)",
 re.DOTALL,
 )
 
 STEP_LABEL_PATTERN = re.compile(
     r"^(?:sistema\s*/?\s*transacci[oó]n|sistema\s+o\s+transacci[oó]n|"
-    r"instrucciones|validaciones|validaci[oó]n|resultado\s+esperado)\s*:?\s*$",
+    r"instrucciones|validaciones|validaci[oó]n|resultado\s+esperado|"
+    r"excepciones|decisiones(?: \([^)]+\))?)\s*:?\s*$",
     re.IGNORECASE,
 )
 
@@ -211,6 +219,8 @@ def _empty_step() -> dict[str, str]:
         "instructions": "",
         "validations": "",
         "expected_result": "",
+        "exceptions": "",
+        "decisions": "",
     }
 
 
@@ -241,6 +251,8 @@ def _parse_labeled_step_field(fragment: str) -> tuple[str, str] | None:
         "expected_result": (
             r"^(?:resultado\s+esperado|expected\s+result|resultado)\s*:?\s*(.*)$"
         ),
+        "exceptions": r"^(?:excepciones|exceptions?)\s*:?\s*(.*)$",
+        "decisions": r"^(?:decisiones(?: \([^)]+\))?|decisions?)\s*:?\s*(.*)$",
     }
 
     for field_name, pattern in field_patterns.items():
@@ -301,7 +313,7 @@ def _parse_step_fragments(fragments: list[str]) -> list[dict[str, str]]:
         if current_step is None:
             current_step = _empty_step()
 
-        if current_field in {"instructions", "validations", "expected_result"}:
+        if current_field in {"instructions", "validations", "expected_result", "exceptions", "decisions"}:
             _append_step_value(current_step, current_field, token)
             continue
 
@@ -351,6 +363,8 @@ def _parse_actions_and_steps_text(payload: str) -> list[dict[str, str]]:
                 "instructions": match.group("instructions").strip(),
                 "validations": match.group("validations").strip(),
                 "expected_result": match.group("expected").strip(),
+                "exceptions": (match.group("exceptions") or "").strip(),
+                "decisions": (match.group("decisions") or "").strip(),
             }
         )
 
@@ -392,6 +406,8 @@ def _parse_actions_and_steps_payload(payload: Any) -> list[dict[str, Any]]:
                     "instructions": step.strip(),
                     "validations": "",
                     "expected_result": "",
+                    "exceptions": "",
+                    "decisions": "",
                 }
             )
             continue
@@ -434,6 +450,20 @@ def _parse_actions_and_steps_payload(payload: Any) -> list[dict[str, Any]]:
                     or step.get("outcome")
                     or ""
                 ).strip(),
+                "exceptions": str(
+                    step.get("exceptions")
+                    or step.get("exception")
+                    or step.get("errores")
+                    or step.get("errors")
+                    or ""
+                ).strip(),
+                "decisions": str(
+                    step.get("decisions")
+                    or step.get("decision")
+                    or step.get("condiciones")
+                    or step.get("conditions")
+                    or ""
+                ).strip(),
             }
         )
 
@@ -463,6 +493,8 @@ def _normalize_step_objects(steps: list[Any]) -> list[ResolutionStep]:
                 instructions=_stringify_step_field(step.get("instructions")),
                 validations=_stringify_step_field(step.get("validations")),
                 expected_result=_stringify_step_field(step.get("expected_result")),
+                exceptions=_stringify_step_field(step.get("exceptions")),
+                decisions=_stringify_step_field(step.get("decisions")),
             )
         else:
             raise ValueError(f"Unsupported step payload type: {type(step)!r}")
@@ -474,6 +506,8 @@ def _normalize_step_objects(steps: list[Any]) -> list[ResolutionStep]:
                 instructions=candidate.instructions.strip(),
                 validations=candidate.validations.strip(),
                 expected_result=candidate.expected_result.strip(),
+                exceptions=candidate.exceptions.strip(),
+                decisions=candidate.decisions.strip(),
             )
         )
 
@@ -488,6 +522,8 @@ def _step_missing_fields(step: ResolutionStep) -> int:
             step.instructions,
             step.validations,
             step.expected_result,
+            step.exceptions,
+            step.decisions,
         )
     )
 

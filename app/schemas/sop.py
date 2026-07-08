@@ -92,16 +92,22 @@ class AnalyzeSopResponse(BaseModel):
 class ResolutionStep(BaseModel):
     title: str = Field(..., description="Short imperative title for the step.")
     system_or_transaction: str = Field(
-        ..., description="SAP system, module, transaction, or platform involved."
+        ..., description="SAP system, module, transaction, or platform involved. Must be specific."
     )
     instructions: str = Field(
-        ..., description="Detailed execution instructions for the operator."
+        ..., description="Detailed technical execution instructions. Use real transactions, paths, or commands. Avoid academic descriptions."
     )
     validations: str = Field(
-        ..., description="Checks or controls that confirm the step is correct."
+        ..., description="Critical validations, explicit checks or controls that confirm the step is correct."
     )
     expected_result: str = Field(
         ..., description="Expected outcome after the step is completed."
+    )
+    exceptions: str = Field(
+        ..., description="Common errors, exceptions, or failures during this step and how to handle them."
+    )
+    decisions: str = Field(
+        ..., description="Conditional logic: IF X happens THEN do Y. Escalation paths."
     )
 
 
